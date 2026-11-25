@@ -5,6 +5,7 @@ from django.db import IntegrityError, transaction
 from django.contrib.auth import get_user_model
 from events.models import Category, Event
 from .models import Participation
+from notifications.models import Notification
 
 
 class ParticipationSecurityTests(TestCase):
@@ -248,4 +249,334 @@ class ParticipationSecurityTests(TestCase):
 
         self.assertFalse(
             Participation.objects.filter(id=self.participation.id).exists()        
+        )
+
+    def test_user_cannot_cancel_accepted_request(self):
+        self.participation.status = 'ACCEPTED'
+        self.participation.save()
+
+        self.client.login(
+            username=self.participant.username, 
+            password='testpass123'
+        )
+
+        url = reverse(
+            'cancel_request',
+            args=[self.participation.id]
+        )
+
+        response = self.client.post(url)
+
+        self.participation.refresh_from_db()
+
+        self.assertTrue(
+            Participation.objects.filter(id=self.participation.id).exists()
+        )
+
+        self.assertEqual(
+            self.participation.status, 'ACCEPTED'
+        )
+
+
+    def test_user_cannot_cancel_rejected_request(self):
+
+        self.participation.status = 'REJECTED'
+
+        self.participation.save()
+
+        self.client.login(
+            username=self.participant.username,
+            password='testpass123'
+        )
+
+        url = reverse(
+            'reject_request',
+            args=[self.participation.id]
+        )
+
+        response = self.client.post(url)
+
+        self.participation.refresh_from_db()
+
+        self.assertTrue(
+            Participation.objects.filter(id=self.participation.id).exists()
+        )
+
+        self.assertEqual(
+            self.participation.status, 'REJECTED'
+        )
+
+    def test_unauthenticated_user_cannot_request_to_join(self):
+        url = reverse(
+            'request_to_join',
+            args=[self.event.id]
+        )
+
+        response = self.client.post(url)
+
+        self.assertRedirects(
+            response,
+            reverse('user_login') + '?next=' + reverse('request_to_join', args=[self.event.id])
+        )
+
+        self.assertEqual(
+            Participation.objects.filter(
+                user=self.participant,
+                event=self.event
+            ).count(),
+            1
+        )
+
+    def test_unauthenticated_user_cannot_accept_request(self):
+
+        url = reverse(
+            'accept_request', 
+            args=[self.participation.id]
+        )
+
+        response = self.client.post(url)
+
+        self.participation.refresh_from_db()
+
+        self.assertRedirects(
+            response,
+            reverse('user_login') + '?next=' + reverse('accept_request', args=[self.participation.id])
+        )
+
+        self.assertEqual(
+            self.participation.status,
+            'PENDING'
+        )
+
+    def test_unauthenticated_user_cannot_reject_request(self):
+    
+        url = reverse(
+            'reject_request', 
+            args=[self.participation.id]
+        )
+    
+        response = self.client.post(url)
+
+        self.participation.refresh_from_db()
+            
+        self.assertRedirects(
+            response,
+            reverse('user_login') + '?next=' + reverse('reject_request', args=[self.participation.id])
+        )
+    
+        self.assertEqual(
+            self.participation.status,
+            'PENDING'
+        )
+
+    def test_unauthenticated_user_cannot_cancel_request(self):
+    
+        url = reverse(
+            'cancel_request', 
+            args=[self.participation.id]
+        )
+    
+        response = self.client.post(url)
+
+        self.participation.refresh_from_db()
+            
+        self.assertRedirects(
+            response,
+            reverse('user_login') + '?next=' + reverse('cancel_request', args=[self.participation.id])
+        )
+    
+        self.assertEqual(
+            self.participation.status,
+            'PENDING'
+        )
+
+    def test_accept_request_with_invalid_id(self):
+
+        self.client.login(
+            username=self.owner.username,
+            password='ownerpass123'
+        )
+
+        url = reverse(
+            'accept_request',
+            args=[99999]
+        )
+
+        response = self.client.post(url)
+
+        self.assertEqual(
+            response.status_code,
+            404
+        )
+
+
+    def test_reject_request_with_invalid_id(self):
+
+        self.client.login(
+            username=self.owner.username,
+            password='ownerpass123'
+        )
+
+        url = reverse(
+            'reject_request',
+            args=[99999]
+        )
+
+        response = self.client.post(url)
+
+        self.assertEqual(
+            response.status_code,
+            404
+        )
+
+
+    def test_cancel_request_with_invalid_id(self):
+
+        self.client.login(
+            username=self.owner.username,
+            password='ownerpass123'
+        )
+
+        url = reverse(
+            'cancel_request',
+            args=[99999]
+        )
+
+        response = self.client.post(url)
+
+        self.assertEqual(
+            response.status_code,
+            404
+        )
+
+    def test_notification_created_when_request_is_accepted(self):
+
+        before_count = Notification.objects.filter(
+            recipient=self.participant
+        ).count()
+
+        self.client.login(
+            username=self.owner.username,
+            password='ownerpass123'
+        )
+
+        url = reverse(
+            'accept_request',
+            args=[self.participation.id]
+        )
+
+        response = self.client.post(url)
+
+        after_count = Notification.objects.filter(
+            recipient=self.participant
+        ).count()
+
+        self.assertEqual(
+            after_count - before_count,
+            1
+        )
+
+        notification = Notification.objects.filter(
+            recipient=self.participant
+        ).latest('created_at')
+        
+        self.assertEqual(
+            notification.recipient,
+            self.participant
+        )
+
+    def test_notification_created_when_request_is_rejected(self):
+
+        before_count = Notification.objects.filter(
+            recipient=self.participant
+        ).count()
+
+        self.client.login(
+            username=self.owner.username,
+            password='ownerpass123'
+        )
+
+        url = reverse(
+            'reject_request',
+            args=[self.participation.id]
+        )
+
+        response = self.client.post(url)
+
+        after_count = Notification.objects.filter(
+            recipient=self.participant
+        ).count()
+
+        self.assertEqual(
+            after_count - before_count,
+            1
+        )
+
+        notification = Notification.objects.filter(
+            recipient=self.participant
+        ).latest('created_at')
+        
+        self.assertEqual(
+            notification.recipient,
+            self.participant
+        )
+
+    def test_user_cannot_mark_another_user_notification_as_read(self):
+        
+        notification = Notification.objects.create(
+            recipient=self.participant,
+            event=self.event,
+            message='this is new notification'
+        )
+
+        self.client.login(
+            username=self.unauthorized.username,
+            password='unauthorizedpass123'
+        )
+
+        url = reverse(
+            'mark_as_read',
+            args=[notification.id]
+        )
+
+        response = self.client.post(url)
+
+        self.assertEqual(response.status_code, 404)
+
+        notification.refresh_from_db()
+        self.assertEqual(
+            notification.is_read,
+            False
+        )
+
+    def test_a_user_can_mark_their_own_notification_as_read(self):
+
+        notification = Notification.objects.create(
+            recipient=self.participant,
+            event=self.event,
+            message='this is new notification'
+        )
+
+        self.client.login(
+            username=self.participant.username,
+            password='testpass123'
+        )
+
+        url = reverse(
+            'mark_as_read',
+            args=[notification.id]
+        )
+
+        response = self.client.post(url)
+
+        self.assertRedirects(
+            response,
+            reverse('notification_list')
+        )
+
+        notification.refresh_from_db()
+
+        self.assertEqual(
+            notification.is_read,
+            True
         )
