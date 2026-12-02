@@ -44,7 +44,7 @@ class EventManagementTests(TestCase):
             category=self.category,
             created_by=self.owner,
             location='Pune',
-            event_date=timezone.now(),
+            event_date=timezone.now() + timedelta(days=1),
             max_participants=10
         )
         self.event = event
@@ -437,4 +437,192 @@ class EventManagementTests(TestCase):
             self.event.title,
             'Test Cricket Match'
         )
-        
+
+    def test_event_creator_can_delete_their_own_event(self):
+
+        self.client.login(
+            username=self.owner.username, 
+            password='ownerpass123'
+        )
+
+        url = reverse(
+            'delete_event',
+            args=[self.event.id]
+        )
+
+        response = self.client.post(url)
+
+        self.assertRedirects(
+            response,
+            reverse('event_list')
+        )
+
+        self.assertFalse(
+            Event.objects.filter(id=self.event.id).exists()
+        )
+
+    def test_event_creation_with_invalid_form_data(self):
+
+        self.client.login(
+            username=self.owner.username, 
+            password='ownerpass123'
+        )
+
+        url = reverse('create_event')
+
+        invalid_event_data = {
+            'title': 'Sunday Football Match updated timing',
+            'description': 'Friendly football match',
+            'category': self.category.id,
+            'location': 'Pune',
+            'event_date': timezone.now() + timedelta(days=3),
+            'max_participants': 'abc'
+        }
+
+        before_count = Event.objects.count()
+
+        response = self.client.post(url, invalid_event_data)
+
+        self.event.refresh_from_db()
+
+        self.assertTrue(
+            Event.objects.count(),
+            before_count
+        )
+
+        self.assertEqual(
+            response.status_code, 
+            200
+        )
+
+        self.assertTrue(response.context['form'].errors)
+
+    def test_event_creation_with_missing_required_fields(self):
+
+        self.client.login(
+            username=self.owner.username, 
+            password='ownerpass123'
+        )
+
+        url = reverse('create_event')
+
+        invalid_event_data = {
+            'title': '',
+            'description': 'Friendly football match',
+            'category': self.category.id,
+            'location': 'Pune',
+            'event_date': timezone.now() + timedelta(days=3),
+            'max_participants': 10
+        }
+
+        before_count = Event.objects.count()
+
+        response = self.client.post(url, invalid_event_data)
+
+        self.event.refresh_from_db()
+
+        self.assertTrue(
+            Event.objects.count(),
+            before_count
+        )
+
+        self.assertEqual(Event.objects.count(), before_count)
+
+        self.assertTrue(response.context['form'].errors)
+
+    def test_event_edit_with_invalid_data_does_not_modify_event(self):
+
+        self.client.login(
+            username=self.owner.username,
+            password='ownerpass123'
+        )
+
+        original_title = self.event.title
+
+        edited_event_data = {
+            'title': 'Sunday Football Match updated timing',
+            'description': 'Friendly football match',
+            'category': self.category.id,
+            'location': 'Pune',
+            'event_date': timezone.now() + timedelta(days=3),
+            'max_participants': 'abc'
+        }
+
+        url = reverse(
+            'edit_event',
+            args=[self.event.id]
+        )
+
+        response = self.client.post(url, edited_event_data)
+
+        self.event.refresh_from_db()
+
+        self.assertEqual(
+            response.status_code,
+            200
+        )
+
+        self.assertEqual(
+            self.event.title,
+            original_title
+        )
+
+        self.assertTrue(response.context['form'].errors)
+
+    def test_event_detail_returns_404_for_invalid_event_id(self):
+        url = reverse(
+            'event_detail',
+            args=[999]
+        )
+
+        response = self.client.get(url)
+
+        self.assertEqual(
+            response.status_code,
+            404
+        )
+
+    def test_event_list_is_accessible_to_unauthenticated_users(self):
+        url = reverse('event_list')
+
+        response = self.client.get(url)
+
+        self.assertEqual(
+            response.status_code,
+            200
+        )
+
+    def test_event_list_pagination_works(self):
+        url = reverse('event_list')
+
+        for i in range(7):
+            Event.objects.create(
+                title=f'New event {i}',
+                description=f'Description of new event {i}',
+                category=self.category,
+                created_by=self.owner,
+                location=f'New event location {i}',
+                event_date=timezone.now() + timedelta(days=i + 1),
+                max_participants=10
+            )
+
+
+        response = self.client.get(url)
+        page_obj = response.context['page_obj']
+
+        self.assertEqual(len(page_obj), 5)
+        self.assertEqual(page_obj.number, 1)
+        self.assertTrue(page_obj.has_next())
+
+        response_page_2 = self.client.get(url, {'page': 2})
+        page_obj_2 = response_page_2.context['page_obj']
+
+        print("Total events:", Event.objects.count())
+        print("Events on page 1:", len(page_obj))
+        print("Events on page 2:", len(page_obj_2))
+        print("Total matching events:", page_obj_2.paginator.count)
+
+        self.assertEqual(len(page_obj_2), 3)
+        self.assertEqual(page_obj_2.number, 2)
+        self.assertTrue(page_obj_2.has_previous())
+        self.assertEqual(response_page_2.status_code, 200)

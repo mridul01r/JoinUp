@@ -20,7 +20,7 @@ def home(request):
         'events/home.html'
     )
 
-@login_required
+
 def event_list(request):
     events = Event.objects.filter(
         status='OPEN'
@@ -195,13 +195,16 @@ def delete_event(request, event_id):
     return redirect('event_list')
 
 
-@login_required
+
 def event_detail(request, event_id):
     event = get_object_or_404(Event, id=event_id)
 
-    request_status = event.participation_requests.filter(
-        user=request.user
-    ).first()
+    request_status = None
+
+    if request.user.is_authenticated:
+        request_status = event.participation_requests.filter(
+            user=request.user
+        ).first()
 
     accepted_participants = event.participation_requests.filter(
         status='ACCEPTED'
