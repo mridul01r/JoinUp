@@ -13,10 +13,18 @@ def notification_list(request):
         recipient=request.user
     ).select_related('event').order_by('-created_at')
 
+    unread_count = Notification.objects.filter(
+        recipient=request.user,
+        is_read=False
+    ).count()
+
     return render(
         request,
         'notifications/my_notifications.html',
-        {'notifications': notifications}
+        {
+            'notifications': notifications,
+            'unread_count': unread_count
+        }
     )
 
 

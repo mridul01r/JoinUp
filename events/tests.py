@@ -626,3 +626,156 @@ class EventManagementTests(TestCase):
         self.assertEqual(page_obj_2.number, 2)
         self.assertTrue(page_obj_2.has_previous())
         self.assertEqual(response_page_2.status_code, 200)
+
+    def test_event_search_filters_by_title(self):
+
+        Event.objects.create(
+            title='Sunday Football Match',
+            description='Football event',
+            category=self.category,
+            created_by=self.owner,
+            location='Pune',
+            event_date=timezone.now() + timedelta(days=2),
+            max_participants=10
+        )
+
+        Event.objects.create(
+            title='Weekend Cricket Match',
+            description='Cricket event',
+            category=self.category,
+            created_by=self.owner,
+            location='Pune',
+            event_date=timezone.now() + timedelta(days=3),
+            max_participants=10
+        )
+
+        url = reverse('event_list')
+
+        response = self.client.get(
+            url,
+            {'q': 'Football'}
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        self.assertEqual(
+            len(response.context['page_obj']),
+            1
+        )
+
+        self.assertEqual(
+            response.context['page_obj'][0].title,
+            'Sunday Football Match'
+        )
+
+    def test_event_filter_by_category(self):
+
+        other_category = Category.objects.create(
+            name='Music',
+            description='Music activities'
+        )
+
+        Event.objects.create(
+            title='Music Concert',
+            description='Live music event',
+            category=other_category,
+            created_by=self.owner,
+            location='Pune',
+            event_date=timezone.now() + timedelta(days=2),
+            max_participants=10
+        )
+
+        url = reverse('event_list')
+
+        response = self.client.get(
+            url,
+            {'category': self.category.id}
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        events = response.context['page_obj']
+
+        self.assertTrue(
+            all(event.category == self.category for event in events)
+        )
+
+    def test_event_filter_by_location(self):
+
+        Event.objects.create(
+            title='Mumbai Football Match',
+            description='Football event',
+            category=self.category,
+            created_by=self.owner,
+            location='Mumbai',
+            event_date=timezone.now() + timedelta(days=2),
+            max_participants=10
+        )
+
+        Event.objects.create(
+            title='Delhi Cricket Match',
+            description='Cricket event',
+            category=self.category,
+            created_by=self.owner,
+            location='Delhi',
+            event_date=timezone.now() + timedelta(days=3),
+            max_participants=10
+        )
+
+        url = reverse('event_list')
+
+        response = self.client.get(
+            url,
+            {'location': 'Mumbai'}
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        events = response.context['page_obj']
+
+        self.assertTrue(
+            all('Mumbai' in event.location for event in events)
+        )
+
+    def test_event_sorting_by_newest(self):
+
+        first_event = Event.objects.create(
+            title='First Created Event',
+            description='First event',
+            category=self.category,
+            created_by=self.owner,
+            location='Pune',
+            event_date=timezone.now() + timedelta(days=2),
+            max_participants=10
+        )
+
+        second_event = Event.objects.create(
+            title='Second Created Event',
+            description='Second event',
+            category=self.category,
+            created_by=self.owner,
+            location='Pune',
+            event_date=timezone.now() + timedelta(days=3),
+            max_participants=10
+        )
+
+        url = reverse('event_list')
+
+        response = self.client.get(
+            url,
+            {'sort': 'newest'}
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        events = list(response.context['page_obj'])
+
+        self.assertEqual(
+            events[0].id,
+            second_event.id
+        )
+
+        self.assertEqual(
+            events[1].id,
+            first_event.id
+        )

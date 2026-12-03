@@ -580,3 +580,171 @@ class ParticipationSecurityTests(TestCase):
             notification.is_read,
             True
         )
+
+    def test_event_owner_cannot_join_own_event(self):
+
+        before_count = Participation.objects.count()
+
+        self.client.login(
+            username=self.owner.username,
+            password='ownerpass123'
+        )
+
+        url = reverse(
+            'request_to_join',
+            args=[self.event.id]
+        )
+
+        response = self.client.post(url)
+
+        self.assertRedirects(
+            response,
+            reverse(
+                'event_detail',
+                args=[self.event.id]
+            )
+        )
+
+        self.assertEqual(
+            Participation.objects.count(),
+            before_count
+        )
+
+        self.assertEqual(
+            list(response.wsgi_request._messages)[0].message,
+            "You cannot join your own event."
+        )
+
+    
+    def test_user_cannot_join_full_event(self):
+        self.event.max_participants = 1
+        self.event.save()
+
+        self.participation.status = 'ACCEPTED'
+        self.participation.save()
+
+        new_user = get_user_model().objects.create_user(
+            username='newuser',
+            email='newuser@test.com',
+            password='newuserpass123'
+        )
+
+        self.client.login(
+            username=new_user.username,
+            password='newuserpass123'
+        )
+
+        login_success = self.client.login(
+            username=new_user.username,
+            password='newuserpass123'
+        )
+
+        print("LOGIN SUCCESS:", login_success)
+
+        before_count = Participation.objects.count()
+
+        url = reverse('request_to_join', args=[self.event.id])
+        response = self.client.post(url)
+
+        self.assertRedirects(
+            response,
+            reverse('event_detail', args=[self.event.id])
+        )
+
+        self.assertEqual(
+            Participation.objects.count(),
+            before_count
+        )
+
+        self.assertFalse(
+            Participation.objects.filter(
+                user=new_user,
+                event=self.event
+            ).exists()
+        )
+
+
+    
+    def test_user_cannot_submit_duplicate_pending_request(self):
+        self.client.login(
+            username=self.participant.username,
+            password='testpass123'
+        )
+
+        before_count = Participation.objects.count()
+
+        url = reverse(
+            'request_to_join',
+            args=[self.event.id]
+        )
+
+        response = self.client.post(url)
+
+        self.assertRedirects(
+            response,
+            reverse('event_detail', args=[self.event.id])
+        )
+
+        # No additional participation should be created.
+        self.assertEqual(
+            Participation.objects.count(),
+            before_count
+        )
+
+        # Only one participation should exist for this user and event.
+        self.assertEqual(
+            Participation.objects.filter(
+                user=self.participant,
+                event=self.event
+            ).count(),
+            1
+        )
+
+        # The existing request should remain pending.
+        self.participation.refresh_from_db()
+        self.assertEqual(self.participation.status, 'PENDING')
+
+
+    
+    def test_event_becomes_full_when_capacity_is_reached(self):
+        self.event.max_participants = 1
+        self.event.save()
+
+        self.client.login(
+            username=self.owner.username,
+            password='ownerpass123'
+        )
+
+        # Reuse the existing participation from setUp().
+        participation = Participation.objects.get(
+            user=self.participant,
+            event=self.event
+        )
+
+        participation.status = 'PENDING'
+        participation.save()
+
+        url = reverse(
+            'accept_request',
+            args=[participation.id]
+        )
+
+        response = self.client.post(url)
+
+        self.event.refresh_from_db()
+        participation.refresh_from_db()
+
+        self.assertRedirects(
+            response,
+            reverse('event_detail', args=[self.event.id])
+        )
+
+        self.assertEqual(
+            self.event.status,
+            'FULL'
+        )
+
+        self.assertEqual(
+            participation.status,
+            'ACCEPTED'
+        )
