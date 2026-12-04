@@ -1,157 +1,178 @@
+
 from django.shortcuts import get_object_or_404, redirect, render
 from django.contrib.auth.decorators import login_required
 from django.views.decorators.http import require_POST
 from django.contrib import messages
+from django.db import transaction
 from django.db.models import Count, Q
 from django.core.paginator import Paginator
+
 from .models import Participation
 from notifications.models import Notification
 from events.models import Event
 
 
+def redirect_to_event(event):
+    return redirect('event_detail', event_id=event.id)
+
+
 @login_required
 @require_POST
 def accept_request(request, participation_id):
-    participation = get_object_or_404(Participation, id=participation_id)
-
-    if request.user == participation.event.created_by:
-        if participation.event.status != 'OPEN':
-            messages.error(
-                request, "This event is not open for participation.")
-            return redirect(
-                'event_detail',
-                event_id=participation.event.id
-            )
-
-        if participation.status == 'PENDING':
-            accepted_participation = participation.event.participation_requests.filter(
-                status='ACCEPTED'
-            ).count()
-
-            if accepted_participation < participation.event.max_participants:
-                participation.status = 'ACCEPTED'
-
-                if accepted_participation + 1 == participation.event.max_participants:
-                    participation.event.status = 'FULL'
-                    participation.event.save()
-
-                participation.save()
-
-                Notification.objects.create(
-                    recipient=participation.user,
-                    event=participation.event,
-                    message=f'Your request to join {participation.event.title} has been accepted.'
-                )
-                
-                messages.success(
-                    request, "Participation request Accepted successfully.")
-                return redirect(
-                    'event_detail',
-                    event_id=participation.event.id
-                )
-            else:
-                messages.error(request, "Event is full.")
-                return redirect(
-                    'event_detail',
-                    event_id=participation.event.id
-                )
-        else:
-            messages.error(request, "There Is No Pending Or New Request")
-            return redirect(
-                'event_detail',
-                event_id=participation.event.id
-            )
-    else:
-        messages.error(
-            request, "Only the event creator can manage participation requests.")
-        return redirect(
-            'event_detail',
-            event_id=participation.event.id
+    with transaction.atomic():
+        participation = get_object_or_404(
+            Participation.objects.select_for_update().select_related('event'),
+            id=participation_id
         )
+
+        event = Event.objects.select_for_update().get(
+            id=participation.event_id
+        )
+
+        if request.user != event.created_by:
+            messages.error(
+                request,
+                "Only the event creator can manage participation requests."
+            )
+            return redirect_to_event(event)
+
+        if event.status != 'OPEN':
+            messages.error(
+                request,
+                "This event is not open for participation."
+            )
+            return redirect_to_event(event)
+
+        if participation.status != 'PENDING':
+            messages.error(
+                request,
+                "There is no pending request to accept."
+            )
+            return redirect_to_event(event)
+
+        accepted_count = event.participation_requests.filter(
+            status='ACCEPTED'
+        ).count()
+
+        if accepted_count >= event.max_participants:
+            messages.error(request, "Event is full.")
+            return redirect_to_event(event)
+
+        participation.status = 'ACCEPTED'
+        participation.save(update_fields=['status', 'updated_at'])
+
+        if accepted_count + 1 >= event.max_participants:
+            event.status = 'FULL'
+            event.save(update_fields=['status', 'updated_at'])
+
+        Notification.objects.create(
+            recipient=participation.user,
+            event=event,
+            message=f'Your request to join {event.title} has been accepted.'
+        )
+
+    messages.success(
+        request,
+        "Participation request accepted successfully."
+    )
+    return redirect_to_event(event)
 
 
 @login_required
 @require_POST
 def reject_request(request, participation_id):
-    participation = get_object_or_404(Participation, id=participation_id)
+    participation = get_object_or_404(
+        Participation.objects.select_related('event', 'user'),
+        id=participation_id
+    )
 
-    if request.user == participation.event.created_by:
-        if participation.status == 'PENDING':
-            participation.status = 'REJECTED'
-            participation.save()
+    event = participation.event
 
-            Notification.objects.create(
-                recipient=participation.user,
-                event=participation.event,
-                message=f'Your request to join {participation.event.title} has been rejected.'
-            )
-            messages.success(
-                request, "Participation request rejected successfully.")
-            return redirect(
-                'event_detail',
-                event_id=participation.event.id
-            )
-
-        else:
-            messages.error(request, "There Is No Pending Or New Request")
-            return redirect(
-                'event_detail',
-                event_id=participation.event.id
-            )
-    else:
+    if request.user != event.created_by:
         messages.error(
-            request, "Only the event creator can manage participation requests.")
-        return redirect(
-            'event_detail',
-            event_id=participation.event.id
+            request,
+            "Only the event creator can manage participation requests."
         )
+        return redirect_to_event(event)
+
+    if participation.status != 'PENDING':
+        messages.error(
+            request,
+            "There is no pending request to reject."
+        )
+        return redirect_to_event(event)
+
+    participation.status = 'REJECTED'
+    participation.save(update_fields=['status', 'updated_at'])
+
+    Notification.objects.create(
+        recipient=participation.user,
+        event=event,
+        message=f'Your request to join {event.title} has been rejected.'
+    )
+
+    messages.success(
+        request,
+        "Participation request rejected successfully."
+    )
+    return redirect_to_event(event)
 
 
 @login_required
 @require_POST
 def request_to_join(request, event_id):
     event = get_object_or_404(Event, id=event_id)
+
     if request.user == event.created_by:
         messages.error(request, "You cannot join your own event.")
-        return redirect('event_detail', event_id=event.id)
+        return redirect_to_event(event)
 
-    if event.status == 'OPEN':
-        accepted_participation = event.participation_requests.filter(
-            status='ACCEPTED').count()
+    if event.status != 'OPEN':
+        messages.error(
+            request,
+            "Event is already full or closed by the owner."
+        )
+        return redirect_to_event(event)
 
-        if accepted_participation < event.max_participants:
-            participation, created = Participation.objects.get_or_create(
-                user=request.user,
-                event=event,
-                defaults={'status': 'PENDING'}
-            )
-            if created:
-                messages.success(
-                    request, "Your request has been sent successfully.")
-                return redirect('event_detail', event_id=event.id)
+    accepted_count = event.participation_requests.filter(
+        status='ACCEPTED'
+    ).count()
 
-            else:
-                if participation.status == 'REJECTED':
-                    participation.status = 'PENDING'
-                    participation.save()
+    if accepted_count >= event.max_participants:
+        messages.error(
+            request,
+            "You cannot join because the event is already full."
+        )
+        return redirect_to_event(event)
 
-                    messages.success(
-                        request, "Your request has been sent again successfully.")
-                    return redirect('event_detail', event_id=event.id)
+    participation, created = Participation.objects.get_or_create(
+        user=request.user,
+        event=event,
+        defaults={'status': 'PENDING'}
+    )
 
-                else:
-                    messages.error(
-                        request,
-                        "Your request already exists. Wait for the owner to change its status."
-                    )
-                    return redirect('event_detail', event_id=event.id)
-        else:
-            messages.error(
-                request, 'You can not join because Event is already full')
-            return redirect('event_detail', event_id=event.id)
-    else:
-        messages.error(request, 'Event is already full or closed by the owner')
-        return redirect('event_detail', event_id=event.id)
+    if created:
+        messages.success(
+            request,
+            "Your request has been sent successfully."
+        )
+        return redirect_to_event(event)
+
+    if participation.status == 'REJECTED':
+        participation.status = 'PENDING'
+        participation.save(update_fields=['status', 'updated_at'])
+
+        messages.success(
+            request,
+            "Your request has been sent again successfully."
+        )
+        return redirect_to_event(event)
+
+    messages.error(
+        request,
+        "Your request already exists. Wait for the owner to change its status."
+    )
+    return redirect_to_event(event)
 
 
 @login_required
@@ -159,6 +180,9 @@ def owner_requests(request):
     pending_requests = Participation.objects.filter(
         event__created_by=request.user,
         status='PENDING'
+    ).select_related(
+        'user',
+        'event'
     )
 
     return render(
@@ -170,7 +194,6 @@ def owner_requests(request):
 
 @login_required
 def my_requests(request):
-
     my_participations = Participation.objects.filter(
         user=request.user
     ).select_related(
@@ -179,59 +202,45 @@ def my_requests(request):
     )
 
     statistics = my_participations.aggregate(
-        pending_count=Count(
-            'id',
-            filter=Q(status='PENDING')
-        ),
-        accepted_count=Count(
-            'id',
-            filter=Q(status='ACCEPTED')
-        ),
-        rejected_count=Count(
-            'id',
-            filter=Q(status='REJECTED')
-        )
+        pending_count=Count('id', filter=Q(status='PENDING')),
+        accepted_count=Count('id', filter=Q(status='ACCEPTED')),
+        rejected_count=Count('id', filter=Q(status='REJECTED'))
     )
 
     total_request = my_participations.count()
-    status_filter = request.GET.get('status', '')
 
     accepted_rate = 0
     rejected_rate = 0
     pending_rate = 0
 
-    if total_request > 0:
-        accepted_rate = (
-            statistics['accepted_count'] / total_request
-        ) * 100
+    if total_request:
+        accepted_rate = round(
+            statistics['accepted_count'] / total_request * 100, 2
+        )
+        rejected_rate = round(
+            statistics['rejected_count'] / total_request * 100, 2
+        )
+        pending_rate = round(
+            statistics['pending_count'] / total_request * 100, 2
+        )
 
-        rejected_rate = (
-            statistics['rejected_count'] / total_request
-        ) * 100
+    search_query = request.GET.get('q', '').strip()
+    status_filter = request.GET.get('status', '')
 
-        pending_rate = (
-            statistics['pending_count'] / total_request
-        ) * 100
-
-    accepted_rate = round(accepted_rate, 2)
-    rejected_rate = round(rejected_rate, 2)
-    pending_rate = round(pending_rate, 2)
-
-    search_query = request.GET.get('q', '')
+    filtered_participations = my_participations
 
     if search_query:
-        my_participations = my_participations.filter(
+        filtered_participations = filtered_participations.filter(
             event__title__icontains=search_query
         )
-        
-    if status_filter:
-        my_participations = my_participations.filter(
+
+    if status_filter in ['PENDING', 'ACCEPTED', 'REJECTED']:
+        filtered_participations = filtered_participations.filter(
             status=status_filter
         )
 
-    paginator = Paginator(my_participations, 2)
-    page_number = request.GET.get('page')
-    page_obj = paginator.get_page(page_number)
+    paginator = Paginator(filtered_participations, 2)
+    page_obj = paginator.get_page(request.GET.get('page'))
 
     return render(
         request,
@@ -244,7 +253,7 @@ def my_requests(request):
             'total_request': total_request,
             'accepted_rate': accepted_rate,
             'rejected_rate': rejected_rate,
-            'pending_rate': pending_rate ,
+            'pending_rate': pending_rate,
             'search_query': search_query,
             'page_obj': page_obj,
             'my_participations': page_obj,
@@ -256,28 +265,30 @@ def my_requests(request):
 @require_POST
 def cancel_request(request, participation_id):
     participation = get_object_or_404(
-        Participation,
+        Participation.objects.select_related('event'),
         id=participation_id
     )
 
-    event_id = participation.event.id
+    event = participation.event
 
-    if request.user == participation.user:
-        if participation.status == 'PENDING':
-            participation.delete()
-            messages.success(
-                request,
-                "Your participation request has been cancelled."
-            )
-        else:
-            messages.error(
-                request,
-                "Only pending requests can be cancelled."
-            )
-    else:
+    if request.user != participation.user:
         messages.error(
             request,
             "You are not allowed to perform this action."
         )
+        return redirect_to_event(event)
 
-    return redirect('event_detail', event_id=event_id)
+    if participation.status != 'PENDING':
+        messages.error(
+            request,
+            "Only pending requests can be cancelled."
+        )
+        return redirect_to_event(event)
+
+    participation.delete()
+
+    messages.success(
+        request,
+        "Your participation request has been cancelled."
+    )
+    return redirect_to_event(event)
